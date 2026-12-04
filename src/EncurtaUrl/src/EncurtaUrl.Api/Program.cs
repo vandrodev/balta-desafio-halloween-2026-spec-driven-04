@@ -33,3 +33,5 @@ app.UseStatusCodePages();
 app.MapShortUrlEndpoints();
 
 app.Run();
+
+public partial class Program { }
