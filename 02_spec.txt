@@ -1,13 +1,251 @@
-/speckit-specify Permitir que o usuário informe um código customizado ao encurtar uma URL, para depois navegar por ele (ex.: /balta-io em vez de /aZ3k9Qx).
+# Feature Specification — Custom Short Codes
 
-Contexto: hoje o POST /urls recebe apenas a URL e o código é sempre gerado automaticamente. Essa feature é uma extensão desse fluxo, não um sistema novo.
+- Version: 2.1
+- Date: 2026-11-28
+- Constitution: 2.1 (C-3, C-4, C-5, C-7)
+- Plan: 03_plan.txt (version 2.1)
 
-Comportamento esperado:
-- O código customizado é opcional. Se não for informado, tudo continua funcionando exatamente como hoje.
-- Se for informado e válido, a URL curta usa esse código, e a navegação por /{codigo} redireciona para a URL original, contando o clique como já acontece hoje.
-- O código precisa ser único. Se já existir, a criação é recusada informando que o código está em uso.
-- O código tem regras de formato: apenas letras, números, hífen e underscore, com tamanho mínimo e máximo.
-- Alguns códigos não podem ser usados porque conflitam com rotas da própria API.
-- A listagem e os detalhes continuam funcionando igual para URLs com código gerado ou customizado.
+## 1. Summary
 
-Fora do escopo: editar ou remover o código depois de criado, autenticação, expiração de links.
+Allow a caller to provide a custom code when creating a short URL, so the short link can be meaningful (for example `/balta-io` instead of `/aZ3k9Qx`).
+
+## 2. Context
+
+`POST /urls` currently accepts only the original URL and always generates the code. This feature extends that existing use case; it is not a new system. The use case will run inside the `CreateShortUrl` slice defined by the constitution.
+
+## 3. Scope
+
+- Optional custom code on `POST /urls`.
+- Uniqueness, format and reserved-code rules.
+- Navigation and click counting through the existing `/{code}` redirect.
+- Listing and detail responses unchanged for generated and custom codes.
+- OpenAPI documentation of the new request field and response codes.
+
+## 4. Out of scope
+
+- Editing or removing a code after creation.
+- Authentication.
+- Link expiration.
+- A UI for managing codes.
+
+## 5. Functional requirements
+
+| ID | Requirement |
+| --- | --- |
+| FR-01 | The request MUST accept an optional `code` field. |
+| FR-02 | When `code` is absent or `null`, the current behavior MUST be preserved: a random base62 code of 7 characters is generated. |
+| FR-03 | When `code` is present and valid, it MUST be used as the short code. |
+| FR-04 | A custom code MUST be unique among existing codes. |
+| FR-05 | A custom code MUST contain only ASCII letters (`A-Z`, `a-z`), digits (`0-9`), hyphen (`-`) and underscore (`_`). |
+| FR-06 | A custom code MUST respect the minimum and maximum length defined in section 6. |
+| FR-07 | Codes that collide with API routes MUST be rejected as reserved. |
+| FR-08 | `GET /{code}` MUST redirect (302) to the original URL and increment the click counter, for both generated and custom codes. |
+| FR-09 | `GET /urls` and `GET /urls/{code}` MUST return custom-code records with the same response shape used for generated codes. |
+| FR-10 | A duplicate code MUST be refused with HTTP 409 and `code` extension `code_in_use`. |
+| FR-11 | A reserved code MUST be refused with HTTP 409 and `code` extension `code_reserved`. |
+| FR-12 | A race between two requests using the same **custom** code MUST result in one HTTP 201 and one HTTP 409 `code_in_use`. A collision on a **generated** code MUST be retried internally and MUST NOT surface as 409; after 5 attempts the request fails with HTTP 500 `internal_error`. |
+| FR-13 | All error messages authored by the application MUST be in Brazilian Portuguese. Framework errors that cannot be re-authored (for example malformed JSON) are exempt. |
+| FR-14 | The operation MUST be documented in OpenAPI, including the optional `code` field and the 201, 400 and 409 responses. |
+| FR-15 | A URL longer than 2048 characters MUST be rejected with HTTP 400 before persistence. |
+
+## 6. Validation rules
+
+| Field | Rule | Enforcement | Failure |
+| --- | --- | --- | --- |
+| `url` | Required | DataAnnotations | 400, field `url` |
+| `url` | Maximum length: 2048 | DataAnnotations (`StringLength`) | 400, field `url` |
+| `url` | Absolute URI with scheme `http` or `https` only | Handler (application validation) | 400, field `url` |
+| `code` | Optional; `null` means "generate" | DataAnnotations | n/a |
+| `code` | Only `[A-Za-z0-9_-]` | DataAnnotations (`RegularExpression`) | 400, field `code` |
+| `code` | Minimum length: 3 (OD-01) | DataAnnotations | 400, field `code` |
+| `code` | Maximum length: 32, the current column limit (OD-02) | DataAnnotations | 400, field `code` |
+| `code` | Empty or whitespace-only when present is invalid (OD-04) | DataAnnotations (`RegularExpression`) | 400, field `code` |
+| `code` | Not reserved, case-insensitive comparison | Handler | 409, `code_reserved` |
+| `code` | Unique, case-sensitive comparison (OD-05) | Handler pre-check + database unique index | 409, `code_in_use` |
+| `code` | Concurrent creation with the same custom code | Database unique index | 409, `code_in_use` |
+| generated `code` | Collision with an existing code | Handler retry (up to 5 attempts) | n/a; 500 `internal_error` after exhaustion |
+
+Reserved codes are the first path segments owned by the API. The approved list is `urls` and `openapi` (OD-03). It MUST be updated whenever a new top-level route is added.
+
+The maximum URL length is 2048 characters, matching the `OriginalUrl` column. Validating it structurally avoids a database truncation or a 500 response.
+
+## 7. HTTP contract
+
+### 7.1 Request
+
+`POST /urls` with `Content-Type: application/json`:
+
+```json
+{
+  "url": "https://balta.io",
+  "code": "balta-io"
+}
+```
+
+`code` is optional. Existing clients that send only `url` remain valid.
+
+### 7.2 Success response
+
+HTTP 201 with `Location: /urls/balta-io`:
+
+```json
+{
+  "code": "balta-io",
+  "shortUrl": "http://localhost:5080/balta-io",
+  "originalUrl": "https://balta.io",
+  "createdAt": "2026-11-18T12:00:00Z",
+  "clicks": 0
+}
+```
+
+The response shape is unchanged from the current contract (C-3.6).
+
+### 7.3 Status codes
+
+| Condition | Status | Body |
+| --- | --- | --- |
+| Created, generated code | 201 | `ShortUrlResponse` |
+| Created, custom code | 201 | `ShortUrlResponse` |
+| Generated code collision during creation | 201 | Retried internally; collision is not client-visible |
+| Missing or malformed input | 400 | `ValidationProblemDetails`, `validation_error` |
+| URL with non-HTTP scheme or longer than 2048 characters | 400 | `ValidationProblemDetails`, field `url`, `validation_error` |
+| Code with invalid format, empty, or invalid length | 400 | `ValidationProblemDetails`, field `code`, `validation_error` |
+| Duplicate custom code | 409 | `ProblemDetails`, `code_in_use` |
+| Reserved code | 409 | `ProblemDetails`, `code_reserved` |
+| Concurrent custom-code conflict | 409 | `ProblemDetails`, `code_in_use` |
+| Generated code exhaustion (5 attempts) | 500 | `ProblemDetails`, `internal_error` |
+| Unexpected error | 500 | `ProblemDetails`, `internal_error` |
+
+Every problem response carries a `code`: `validation_error` for 400, `not_found` for 404, `internal_error` for 500, or one of the 409 codes. The central `ProblemDetails` customization supplies the defaults when the response does not declare one (C-3.4).
+
+Malformed JSON binding failures are produced by the framework; they carry `validation_error` but their `detail` text may remain in English (C-3.5).
+
+### 7.4 Error examples
+
+Duplicate code:
+
+```json
+{
+  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.10",
+  "title": "Código em uso",
+  "status": 409,
+  "detail": "O código 'balta-io' já está em uso.",
+  "code": "code_in_use"
+}
+```
+
+Reserved code:
+
+```json
+{
+  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.10",
+  "title": "Código reservado",
+  "status": 409,
+  "detail": "O código 'urls' é reservado pela API.",
+  "code": "code_reserved"
+}
+```
+
+Validation error:
+
+```json
+{
+  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.1",
+  "title": "Um ou mais erros de validação ocorreram.",
+  "status": 400,
+  "errors": {
+    "code": ["O código deve conter apenas letras, números, hífen e underscore."]
+  },
+  "code": "validation_error"
+}
+```
+
+Unexpected error:
+
+```json
+{
+  "type": "https://tools.ietf.org/html/rfc9110#section-15.6.1",
+  "title": "Ocorreu um erro inesperado.",
+  "status": 500,
+  "code": "internal_error"
+}
+```
+
+### 7.5 Error message catalogue
+
+| Situation | Message (pt-BR) |
+| --- | --- |
+| URL missing | Informe a URL a ser encurtada. |
+| URL invalid or unsupported scheme | Informe uma URL absoluta válida, começando com http:// ou https://. |
+| URL too long | A URL deve ter no máximo 2048 caracteres. |
+| Code invalid characters | O código deve conter apenas letras, números, hífen e underscore. |
+| Code invalid length | O código deve ter entre 3 e 32 caracteres. |
+| Code empty when present | O código não pode ser vazio quando informado. |
+| Code duplicate | O código '{code}' já está em uso. |
+| Code reserved | O código '{code}' é reservado pela API. |
+| Generated code exhaustion | Não foi possível gerar um código único. |
+
+## 8. Acceptance criteria
+
+| ID | Given | When | Then |
+| --- | --- | --- | --- |
+| AC-01 | A valid URL and no `code` | `POST /urls` | 201, generated 7-character base62 code, `Location` header |
+| AC-02 | A valid URL and a valid custom code containing a hyphen and an underscore | `POST /urls` | 201, response uses the custom code, payload has exactly `code`, `shortUrl`, `originalUrl`, `createdAt`, `clicks`, and `Location` is exactly `/urls/{code}` |
+| AC-03 | A code already stored | `POST /urls` with that code | 409, `code_in_use`, no new record |
+| AC-04 | A reserved code in any casing (`urls`, `URLS`, `OpenApi`) | `POST /urls` | 409, `code_reserved`, no new record |
+| AC-05 | A code that is empty, whitespace-only, or contains a space, accent or unsupported character | `POST /urls` | 400, field `code`, no new record |
+| AC-06 | A code with 2 or 33 characters | `POST /urls` | 400, field `code`, no new record |
+| AC-07 | A URL without `http`/`https` scheme (`ftp://`, `javascript:`, `data:`, `file:`) or a relative URL | `POST /urls` | 400, field `url`, no new record |
+| AC-08 | A stored custom code | `GET /{code}` | 302 to the original URL and `clicks` incremented by 1 |
+| AC-09 | A stored custom code | `GET /urls` and `GET /urls/{code}` | Same response shape and data as generated codes |
+| AC-10 | Two concurrent requests with the same new custom code | Both `POST /urls` | One 201 and one 409 `code_in_use` |
+| AC-11 | Existing clients sending only `url` | `POST /urls` | Behavior identical to the previous version |
+| AC-12 | Development, Staging or Integration environment | `GET /openapi/v1.json` | 200, document includes `POST /urls`, optional `code` property, and 201/400/409 responses with schemas |
+| AC-13 | Production environment configured by default | `GET /openapi/v1.json` | Not exposed |
+| AC-14 | Any documented error condition | Any request | Application-authored messages in Brazilian Portuguese; every problem response carries the `code` extension |
+| AC-15 | A generator that returns a code already stored, then a free one | `POST /urls` without `code` | The collision is retried; 201 with a different code; never 409 |
+| AC-16 | Codes `abc` and `ABC` | `POST /urls` twice | Both 201: uniqueness is case-sensitive (OD-05); reserved comparison stays case-insensitive (AC-04) |
+| AC-17 | A URL with 2049 characters | `POST /urls` | 400, field `url`, no new record |
+| AC-18 | Codes of exactly 3 and exactly 32 characters | `POST /urls` | Both 201; the bounds are inclusive |
+
+## 9. Non-functional requirements and constraints
+
+| ID | Requirement |
+| --- | --- |
+| NFR-01 | The public HTTP contract of `POST /urls` MUST be preserved; `code` is the only additive field. |
+| NFR-02 | The no-code path MUST remain functionally identical, including code length and alphabet. |
+| NFR-03 | Non-HTTP schemes MUST be rejected before persistence to prevent unsafe redirects. |
+| NFR-04 | Automated tests MUST cover the criteria in section 8, per C-7. |
+| NFR-05 | No database schema change is required; `ShortUrl.Code` already exists with maximum length 32 and a unique index, and `OriginalUrl` has maximum length 2048. |
+| NFR-06 | All application-authored error messages MUST be in Brazilian Portuguese (C-3.5). |
+| NFR-07 | No NuGet package beyond the authorized test dependencies may be added. |
+| NFR-08 | Every problem response MUST carry the `code` extension, with the defaults assigned centrally (C-3.4). |
+| NFR-09 | URL length is bounded structurally so an oversized value cannot reach the database or produce a 500. |
+
+## 10. Resolved decisions
+
+Approved on 2026-11-28; they are normative for this version.
+
+| ID | Decision | Value | Enforcement |
+| --- | --- | --- | --- |
+| OD-01 | Minimum code length | 3 | `StringLength` attribute and AC-06/AC-18 |
+| OD-02 | Maximum code length | 32 (current column limit) | `StringLength` attribute and AC-06/AC-18; greater values would require a schema change |
+| OD-03 | Reserved code list | `urls`, `openapi` | `ReservedCodes` and AC-04 |
+| OD-04 | Empty `code` when present | 400, invalid | `RegularExpression` and AC-05 |
+| OD-05 | Code uniqueness comparison | Case-sensitive, as the current unique index | Index collation and AC-16 |
+
+## 11. Traceability
+
+| Requirement | Acceptance criteria |
+| --- | --- |
+| FR-01, FR-02 | AC-01, AC-11 |
+| FR-03 | AC-02, AC-09, AC-18 |
+| FR-04 | AC-03, AC-10, AC-16 |
+| FR-05, FR-06 | AC-05, AC-06, AC-18 |
+| FR-07 | AC-04 |
+| FR-08 | AC-08 |
+| FR-09 | AC-09 |
+| FR-10, FR-11, FR-12 | AC-03, AC-04, AC-10, AC-14, AC-15 |
+| FR-13 | AC-14 |
+| FR-14 | AC-12, AC-13 |
+| FR-15 | AC-17 |

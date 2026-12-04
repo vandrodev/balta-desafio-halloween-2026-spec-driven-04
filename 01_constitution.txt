@@ -1,12 +1,223 @@
-/speckit-constitution Este é um projeto existente. A constituição deve registrar as convenções que o código JÁ segue, para que toda feature nova respeite a arquitetura atual. Leia o código em src/EncurtaUrl.Api antes de escrever.
+# Project Constitution — EncurtaUrl
 
-Princípios:
+- Version: 2.1
+- Date: 2026-11-28
+- Supersedes: version 2.0 (2026-11-18), amended after the task analysis (F1–F10, D1–D5)
+- Status: normative and binding for every change under `src/EncurtaUrl`
+- Stack: .NET 10, Minimal APIs, EF Core, SQLite
 
-1. Simplicidade: API única em .NET 10 com Minimal APIs, sem camadas extras, sem MediatR, sem repositórios. O endpoint usa o AppDbContext diretamente.
-2. Organização: endpoints ficam em Endpoints/ como métodos de extensão sobre IEndpointRouteBuilder, agrupados com MapGroup. Contratos (records de request e response) ficam em Contracts/. Entidades em Models/. Serviços pequenos em Services/ com interface.
-3. Respostas HTTP: sempre TypedResults com Results<...> na assinatura. Erros de validação retornam ValidationProblem (400). Demais erros retornam ProblemDetails com o status correto.
-4. Dados: EF Core com SQLite. O banco é criado com EnsureCreated, não usamos migrations. Mudanças de schema precisam ser justificadas no plano.
-5. Compatibilidade: contratos existentes não podem quebrar. Campos novos em requests devem ser opcionais.
-6. Dependências: nenhum pacote NuGet novo sem justificativa explícita no plano.
-7. Validação: não há projeto de testes. Toda feature deve adicionar cenários de sucesso e de erro no arquivo EncurtaUrl.Api.http, e o projeto deve compilar com dotnet build sem warnings novos.
-8. Idioma: mensagens de erro para o usuário em português; código, nomes e comentários técnicos podem seguir o padrão atual.
+## 0. Purpose, precedence and limits
+
+0.1 This document defines the target architecture and the invariants every change must respect. Version 1 described the conventions the code already followed; version 2 is normative and intentionally diverges from parts of the current code while the migration is in progress.
+
+0.2 Precedence is: this constitution > feature spec > implementation plan > source code. A conflict is resolved at the highest level and recorded in the plan.
+
+0.3 Scope: `src/EncurtaUrl/src/EncurtaUrl.Api` and `src/EncurtaUrl/tests`.
+
+0.4 Transitional state: the codebase is mid-migration. Legacy code remains where it is until migrated (C-10.4). The hybrid state is temporary and MUST NOT be used as precedent for new work.
+
+0.5 Limits: this document does not define feature behavior (the spec does) nor task sequencing and file-by-file layout (the plan does). It defines the invariants those documents must respect.
+
+## 1. Architecture (C-1)
+
+C-1.1 The destination architecture is Vertical Slice Architecture (VSA). A slice is a complete, self-contained use case: endpoint, request/response contracts, validation, handler and data access live together.
+
+C-1.2 Migration to VSA is incremental.
+
+C-1.3 Every new functionality MUST be delivered as a slice.
+
+C-1.4 Legacy code MUST be migrated when it is substantively modified, or according to an approved refactoring plan. Mechanical changes that preserve behavior — namespace or folder moves, type extractions, documentation metadata and registration wiring — do not by themselves trigger migration.
+
+C-1.5 There is no immediate retroactive requirement to migrate untouched legacy code.
+
+C-1.6 MediatR and similar dispatch frameworks MUST NOT be introduced.
+
+C-1.7 Every operation MUST have a plain handler class invoked directly by its endpoint, including trivial operations such as list, get by code and redirect. Handlers MUST NOT depend on HTTP types. Operations listed as legacy in C-10.4 are exempt from this rule only until their own slice migration; the exemption ends when the operation is migrated.
+
+C-1.8 Endpoints MUST remain thin: they handle HTTP concerns (binding, status codes, response mapping) and delegate application work to the handler.
+
+C-1.9 Horizontal layers (controllers, application services as a layer, repositories) MUST NOT be introduced. A handler or validator that lives inside a slice is part of that slice, not a horizontal layer.
+
+C-1.10 A slice has a single reason to change: the use case it implements.
+
+## 2. Organization and isolation (C-2)
+
+C-2.1 Slices live under `Features/`, organized by resource and then by operation, for example `Features/Urls/CreateShortUrl/`.
+
+C-2.2 Code naming stays in English.
+
+C-2.3 A single `AppDbContext` is shared initially and lives at `Shared/Data/AppDbContext.cs`. As the persistence composition point, it MAY reference resource entities; resource entities MUST NOT reference `Shared`.
+
+C-2.4 A domain entity lives next to the resource that owns it, for example `Features/Urls/ShortUrl.cs`. A `Domain/` folder MUST NOT be created at this time; it may be introduced later only with a concrete need.
+
+C-2.5 A slice MUST NOT depend on the internal implementation of another slice.
+
+C-2.6 Communication between slices MUST use explicit contracts: resource-level types or abstractions promoted to `Shared/`.
+
+C-2.7 Abstractions used exclusively by one slice MUST live inside that slice.
+
+C-2.8 A component is promoted to `Shared/` only after demonstrated reuse by two or more slices.
+
+C-2.9 Shared infrastructure MUST NOT be created in anticipation of future needs.
+
+C-2.10 The former `Services/` folder is discontinued. Slice-exclusive services move into the slice; genuinely shared services go to `Shared/`.
+
+C-2.11 Resource-level types shared by all operations of a resource (for example a response shape) and small helpers shared by two or more operations of the same resource (for example a response mapper) MAY live at the resource root, such as `Features/Urls/ShortUrlResponse.cs` and `Features/Urls/ShortUrlResponseMapper.cs`.
+
+## 3. HTTP contracts and errors (C-3)
+
+C-3.1 The following status codes are mandatory:
+
+| Situation | Status |
+| --- | --- |
+| Successful creation | 201 |
+| Resource not found | 404 |
+| Duplicate code | 409 (`code_in_use`) |
+| Reserved code | 409 (`code_reserved`) |
+| Invalid input | 400 |
+| Concurrency conflict | 409 |
+| Unexpected error | 500 |
+
+C-3.2 Endpoints MUST use `TypedResults` and declare `Results<...>` in the signature, so the possible responses are explicit and documentable.
+
+C-3.3 Errors MUST use `ProblemDetails` or `ValidationProblemDetails`.
+
+C-3.4 `ProblemDetails` responses MUST include a stable machine-readable `code` extension. Application-authored responses declare it explicitly. A central `ProblemDetails` customization assigns a default `code` by status when none was set: `validation_error` for 400, `not_found` for 404, `internal_error` for 500. The 409 vocabulary is `code_in_use` and `code_reserved`. Every new code MUST be documented in the spec.
+
+C-3.5 User-facing error messages authored by the application MUST be written in Brazilian Portuguese. `code` values and property names stay in English / snake_case. Errors produced by the framework that cannot be re-authored — malformed JSON binding failures, unsupported content types — are exempt from the language rule.
+
+C-3.6 Existing public HTTP contracts MUST be preserved during migration, except when the spec explicitly defines a change.
+
+C-3.7 Duplicate and reserved codes share HTTP 409; clients distinguish them by the `code` extension, never by parsing messages.
+
+C-3.8 Successful creation MUST return 201 with a `Location` header pointing to the created resource.
+
+C-3.9 HTTP 500 responses MUST NOT expose stack traces or internal details.
+
+## 4. Validation (C-4)
+
+C-4.1 DataAnnotations MUST be used for structural and required-field validation.
+
+C-4.2 DataAnnotation error messages MUST be authored in Brazilian Portuguese.
+
+C-4.3 Business rules MUST be verified in handlers.
+
+C-4.4 For URL fields, only absolute `http` and `https` URIs are valid. Other schemes (`ftp`, `javascript`, `data`, `file`) MUST be rejected in the handler or in an application validation invoked by it. DataAnnotations alone MUST NOT be the defense for this rule.
+
+C-4.5 Structural validation MUST NOT replace business rules.
+
+C-4.6 Integrity and uniqueness MUST be guaranteed by the database. Handlers MAY perform a pre-check to produce a friendly error, but the unique constraint is the final authority and its violation MUST be mapped to the documented conflict response.
+
+C-4.7 FluentValidation MUST NOT be added without a concrete architectural justification recorded in the plan.
+
+## 5. Documentation (C-5)
+
+C-5.1 API documentation MUST use the native ASP.NET Core OpenAPI support.
+
+C-5.2 The OpenAPI document MUST be served at `/openapi/v1.json` in Development, Staging (homologação) and Integration environments. It MUST NOT be publicly exposed in Production by default.
+
+C-5.3 The document MUST include endpoint schemas and response codes.
+
+C-5.4 OpenAPI documentation is an acceptance criterion and MUST be verifiable.
+
+C-5.5 Swagger UI and Scalar are optional and MUST NOT be mandatory dependencies.
+
+C-5.6 Every operation MUST declare name, tag, summary and the response types/status codes it can produce.
+
+## 6. Routes (C-6)
+
+C-6.1 Each slice declares its own routes.
+
+C-6.2 Endpoint registration MUST be centralized in a single composition point. Slices expose mapping extension methods; the composition point invokes them.
+
+C-6.3 Route groups MAY be shared per resource.
+
+C-6.4 Specific routes MUST take semantic precedence over generic routes.
+
+C-6.5 The redirect route `/{code}` MUST NOT intercept specific endpoints.
+
+C-6.6 A reserved code list MUST be maintained together with API route changes. Reserved comparison MUST be case-insensitive, because ASP.NET Core route matching is case-insensitive, even when code uniqueness is case-sensitive.
+
+C-6.7 Route templates and endpoint names MUST be unique across the application.
+
+## 7. Tests (C-7)
+
+C-7.1 A dedicated automated test project MUST exist.
+
+C-7.2 Unit tests MUST cover handlers. Integration tests MUST cover endpoints.
+
+C-7.3 Tests MUST cover business rules, validation, conflicts and concurrency.
+
+C-7.4 `.http` files remain a complementary manual testing tool and MUST be organized per slice.
+
+C-7.5 The authorized test dependencies are xUnit, `xunit.runner.visualstudio`, `Microsoft.NET.Test.Sdk`, `Microsoft.AspNetCore.Mvc.Testing` and the SQLite provider.
+
+C-7.6 Integration tests MUST use SQLite in memory, keeping a connection open for the duration of each test. The EF Core InMemory provider MUST NOT be used as a substitute for the relational database.
+
+C-7.7 C-7.5 is an explicit exception to the dependency rule in C-8.2.
+
+C-7.8 The solution MUST build without new warnings.
+
+## 8. Data and dependencies (C-8)
+
+C-8.1 Persistence uses EF Core with SQLite.
+
+C-8.2 No new NuGet package may be added without explicit justification recorded in the plan. Authorized test packages are listed in C-7.5.
+
+C-8.3 The database is created with `EnsureCreated`; migrations are not used. Any schema change MUST be justified in the plan.
+
+C-8.4 Handlers use `AppDbContext` directly. Repositories MUST NOT be introduced.
+
+C-8.5 A slice MUST query only data owned by its resource. Reading another resource's data MUST go through an explicit contract or a purpose-built read model.
+
+C-8.6 Cross-resource joins in a slice's queries MUST NOT be used as a shortcut around C-2.5.
+
+## 9. General principles (C-9)
+
+C-9.1 Prefer simplicity and clarity.
+
+C-9.2 Avoid unnecessary abstractions and dependencies.
+
+C-9.3 Do not create shared infrastructure in anticipation of future needs.
+
+C-9.4 Preserve existing public contracts during migration, except for changes explicitly planned.
+
+C-9.5 Every change MUST preserve existing functional behavior, except when the spec explicitly determines a change.
+
+C-9.6 Architectural decisions MUST be justified by concrete project needs.
+
+## 10. Governance and transition (C-10)
+
+C-10.1 This document is versioned. Amendments require an explicit decision and a version bump.
+
+C-10.2 Constitution, spec and plan MUST reference compatible versions.
+
+C-10.3 Version 2.0 supersedes version 1 in full.
+
+C-10.4 Transitional inventory at this version:
+
+| Area | State |
+| --- | --- |
+| `Endpoints/ShortUrlEndpoints.cs` (list, get by code, redirect) | Legacy, not migrated |
+| `CreateShortUrl` | Migrated to `Features/Urls/CreateShortUrl/` in the current delivery |
+| `Contracts/` and `Services/` | Removed as their contents migrate |
+
+The legacy operations in the first row are exempt from C-1.7 only while they remain legacy. `CreateShortUrl` is fully compliant after this delivery.
+
+C-10.5 Any deviation from this constitution MUST be recorded in the plan with justification and the affected rule ID.
+
+## 11. Change log
+
+### 2.1 — 2026-11-28
+
+- C-1.4: substantive modifications trigger migration; mechanical moves do not.
+- C-1.7: transitional exemption for legacy operations, tied to C-10.4.
+- C-2.11: permits resource-level helpers shared by two or more operations.
+- C-3.4: adds default `code` values (`validation_error`, `not_found`, `internal_error`) applied centrally.
+- C-3.5: exempts framework-authored errors that cannot be re-authored.
+- C-7.5: adds `Microsoft.NET.Test.Sdk` and `xunit.runner.visualstudio`.
+- C-10.4: clarifies the duration of the C-1.7 exemption.
+
+### 2.0 — 2026-11-18
+
+- Full rewrite: normative VSA constitution superseding version 1.

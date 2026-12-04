@@ -1,9 +1,364 @@
-/speckit-plan Use a stack e a arquitetura que já existem no projeto, conforme a constituição: .NET 10, Minimal APIs, EF Core com SQLite, TypedResults e ProblemDetails.
+# Implementation Plan — Custom Short Codes (VSA)
 
-Diretrizes:
-- Estender o record CreateShortUrlRequest com um campo opcional Code. Não criar endpoint novo.
-- Concentrar as regras do código customizado (formato, tamanho, reservados) em uma classe pequena em Services/, sem pacote de validação externo.
-- Não alterar o schema: a coluna Code já existe com tamanho 32 e índice único.
-- Tratar a corrida entre duas requisições com o mesmo código capturando a violação do índice único no SaveChanges e devolvendo 409.
-- Atualizar o EncurtaUrl.Api.http com os cenários novos.
-- Não adicionar pacotes NuGet nem projeto de testes.
+- Version: 2.1
+- Date: 2026-11-28
+- Constitution: 2.1 (C-1, C-2, C-3, C-4, C-5, C-6, C-7)
+- Spec: 02_spec.txt (version 2.1)
+
+## 1. Objective
+
+Implement the custom short code feature from the spec while migrating `CreateShortUrl` to a Vertical Slice Architecture slice. The remaining URL endpoints stay in the legacy `Endpoints/` folder until their own migration (C-1.4, C-10.4).
+
+## 2. Technical decisions
+
+| Decision | Choice | Rule |
+| --- | --- | --- |
+| Architecture | VSA, incremental migration | C-1.1, C-1.2 |
+| Dispatch | No MediatR; plain handler per operation | C-1.6, C-1.7 |
+| Slice location | `Features/Urls/CreateShortUrl/` | C-2.1 |
+| Shared persistence | Single `AppDbContext` at `Shared/Data/` | C-2.3 |
+| Entity location | `Features/Urls/ShortUrl.cs` | C-2.4 |
+| Structural validation | DataAnnotations + native Minimal API validation | C-4.1 |
+| Business validation | Handler | C-4.3 |
+| URL scheme rule | Handler, absolute `http`/`https` only | C-4.4 |
+| Error shape | `ProblemDetails` + `code` extension, defaults applied centrally | C-3.3, C-3.4 |
+| OpenAPI | Native, `/openapi/v1.json` in Development, Staging, Integration | C-5.1, C-5.2 |
+| Tests | xUnit + `WebApplicationFactory` + SQLite in memory | C-7.1, C-7.5, C-7.6 |
+| Schema | No change | Spec NFR-05 |
+
+## 3. Target structure
+
+```
+src/EncurtaUrl/
+├─ EncurtaUrl.sln                                      [new]
+├─ src/EncurtaUrl.Api/
+│  ├─ Program.cs                                       [modified]
+│  ├─ Shared/
+│  │  └─ Data/AppDbContext.cs                          [moved from Data/]
+│  ├─ Features/
+│  │  └─ Urls/
+│  │     ├─ ShortUrl.cs                                [moved from Models/]
+│  │     ├─ ShortUrlResponse.cs                        [moved from Contracts/]
+│  │     ├─ ShortUrlResponseMapper.cs                  [new]
+│  │     └─ CreateShortUrl/
+│  │        ├─ CreateShortUrlEndpoint.cs               [new]
+│  │        ├─ CreateShortUrlRequest.cs                [new]
+│  │        ├─ CreateShortUrlHandler.cs                [new]
+│  │        ├─ CreateShortUrlResult.cs                 [new]
+│  │        ├─ ReservedCodes.cs                        [new]
+│  │        ├─ ShortCodeGenerator.cs                   [moved from Services/]
+│  │        └─ CreateShortUrl.http                     [new]
+│  ├─ Endpoints/
+│  │  ├─ ShortUrlEndpoints.cs                          [modified: legacy list/get/redirect only]
+│  │  └─ ApiEndpointRegistration.cs                    [new]
+│  ├─ Contracts/                                       [removed]
+│  └─ Services/                                        [removed]
+└─ tests/
+   └─ EncurtaUrl.Api.Tests/
+      ├─ EncurtaUrl.Api.Tests.csproj                   [new]
+      ├─ Infrastructure/SqliteApiFactory.cs            [new]
+      ├─ Handlers/CreateShortUrlHandlerTests.cs        [new]
+      ├─ Integration/CreateShortUrlEndpointTests.cs    [new]
+      ├─ Integration/LegacyShortUrlEndpointsTests.cs   [new]
+      └─ Integration/OpenApiTests.cs                   [new]
+```
+
+`AppDbContext` references `Features/Urls/ShortUrl`; the entity does not reference `Shared` (C-2.3). `ShortUrlResponse` stays at the resource root because it is used by three operations (C-2.11).
+
+## 4. Work breakdown
+
+| ID | Scope | Files | Verification |
+| --- | --- | --- | --- |
+| T0 | Artifact alignment | `01_constitution.txt`, `02_spec.txt`, `03_plan.txt` (versions 2.1) | Diff reviewed and approved before any code change; no file under `src/` or `tests/` touched |
+| T1 | Solution and baseline tests | `EncurtaUrl.sln`, test project, `public partial class Program { }` | `dotnet test` green against the unmigrated code |
+| T2 | Move persistence core | `Shared/Data/AppDbContext.cs`, `Features/Urls/ShortUrl.cs`, usings in `Program.cs` and legacy endpoints | Build and baseline tests green; `ShortUrls` columns and unique index unchanged |
+| T3 | Move resource contracts | `Features/Urls/ShortUrlResponse.cs`, `ShortUrlResponseMapper.cs`; legacy endpoints use the mapper | Build and tests green; response payloads unchanged |
+| T4 | Centralize endpoint registration (legacy only) | `Endpoints/ApiEndpointRegistration.cs`, `Program.cs` | Route table unchanged; tests green |
+| T5 | Migrate `CreateShortUrl` without behavior change and register the slice | Request, handler, result, generator, endpoint; remove Create from legacy; add `MapCreateShortUrlEndpoint()` to the composition point; delete `Contracts/` and `Services/` | AC-01, AC-11 green |
+| T6 | Implement custom codes and error normalization | `Code` field, DataAnnotations, URL length bound, `ReservedCodes`, handler rules, 409 mapping, central `ProblemDetails` defaults and pt-BR titles | AC-02 to AC-10, AC-14 to AC-18 green |
+| T7 | OpenAPI metadata and environments | Metadata on all operations, `MapOpenApi` allowlist | AC-12, AC-13 green |
+| T8 | Documentation and final verification | `.http` per slice, `src/EncurtaUrl/README.md`, full run | Build without new warnings, `dotnet test`, manual `.http`, OpenAPI JSON |
+
+T0 has no code deliverable; it closes the governance gap that made T1–T7 disagree with the constitution. T1–T8 are implemented only after T0 is approved.
+
+## 5. Detailed design
+
+### 5.1 Request contract and structural validation
+
+`CreateShortUrlRequest` is a positional record inside the slice:
+
+```csharp
+public sealed record CreateShortUrlRequest(
+    [property: Required(ErrorMessage = "Informe a URL a ser encurtada.")]
+    [property: StringLength(2048, ErrorMessage = "A URL deve ter no máximo 2048 caracteres.")]
+    string Url,
+    [property: RegularExpression(
+        @"^[A-Za-z0-9_-]+$",
+        ErrorMessage = "O código deve conter apenas letras, números, hífen e underscore.")]
+    [property: StringLength(
+        32,
+        MinimumLength = 3,
+        ErrorMessage = "O código deve ter entre 3 e 32 caracteres.")]
+    string? Code = null);
+```
+
+- Enable native validation in `Program.cs` with `builder.Services.AddValidation()` (.NET 10).
+- Null `Code` passes the attributes and means "generate".
+- Empty or whitespace-only `Code` fails the regular expression (and the minimum length), producing 400 on field `code`.
+- A URL longer than 2048 characters fails `StringLength` and produces 400 on field `url`, before the handler and before persistence (FR-15).
+- `[RegularExpression]` and `[StringLength]` are not used as the only defense for the URL scheme rule (C-4.4).
+
+### 5.2 Handler
+
+```csharp
+public sealed class CreateShortUrlHandler(AppDbContext db, IShortCodeGenerator generator)
+{
+    public Task<CreateShortUrlResult> HandleAsync(
+        CreateShortUrlRequest request,
+        CancellationToken ct);
+}
+```
+
+The handler uses no HTTP types. Algorithm:
+
+1. Validate the URL: absolute URI with scheme `http` or `https`; otherwise return `InvalidUrl`.
+2. If `Code` is present: check `ReservedCodes.IsReserved(code)` (case-insensitive); if reserved, return `CodeReserved`. Then check `db.ShortUrls.AnyAsync(x => x.Code == code)`; if found, return `CodeInUse`.
+3. If `Code` is absent, generate and persist with retry, up to 5 attempts:
+   - generate a candidate and skip it if it already exists;
+   - add the entity and call `SaveChangesAsync`;
+   - on a unique-constraint violation, detach the entity and retry with a new candidate;
+   - after 5 failed attempts, return `CodeGenerationFailed`.
+4. If `Code` is present, add the entity and call `SaveChangesAsync`; catch a unique-constraint violation and return `CodeInUse`.
+5. Return `Created` with the persisted entity.
+
+The unique-violation check reads `DbUpdateException.InnerException` as `SqliteException` with error 19 and extended error 2067. It lives inside the slice (C-2.7).
+
+The pre-check is advisory; the unique index is the final authority (C-4.6). A custom-code race therefore ends in 409 `code_in_use` (FR-12), while a generated-code collision is retried and never surfaces as 409 (AC-15); exhaustion is a 500 `internal_error`.
+
+### 5.3 Result mapping
+
+```csharp
+public enum CreateShortUrlStatus
+{
+    Created,
+    InvalidUrl,
+    CodeInUse,
+    CodeReserved,
+    CodeGenerationFailed
+}
+
+public sealed record CreateShortUrlResult(
+    CreateShortUrlStatus Status,
+    ShortUrl? ShortUrl = null);
+```
+
+| Status | HTTP | Body |
+| --- | --- | --- |
+| `Created` | 201 | `ShortUrlResponse`, `Location: /urls/{code}` |
+| `InvalidUrl` | 400 | `ValidationProblem` on field `url`, extension `code = validation_error` |
+| `CodeInUse` | 409 | `ProblemDetails`, extension `code = code_in_use` |
+| `CodeReserved` | 409 | `ProblemDetails`, extension `code = code_reserved` |
+| `CodeGenerationFailed` | 500 | `ProblemDetails`, extension `code = internal_error`, message "Não foi possível gerar um código único." |
+
+`ProblemDetails` extensions are built with `TypedResults.Problem(..., extensions: ...)` and `TypedResults.ValidationProblem(..., extensions: ...)`. Titles and details follow the spec catalogue (pt-BR).
+
+### 5.4 Custom code rules
+
+- Format: `^[A-Za-z0-9_-]+$` (ASCII only).
+- Length: minimum 3 and maximum 32 (OD-01, OD-02).
+- Reserved set: `urls`, `openapi` (OD-03), stored in `ReservedCodes` with `StringComparer.OrdinalIgnoreCase`.
+- Uniqueness: case-sensitive, matching the current SQLite unique index (OD-05).
+- Reserved comparison is case-insensitive because ASP.NET Core routing is case-insensitive (C-6.6).
+- Empty or whitespace-only code when present is invalid (OD-04) and is rejected structurally before the handler.
+
+### 5.5 Endpoint and OpenAPI metadata
+
+```csharp
+private static async Task<Results<Created<ShortUrlResponse>, ValidationProblem, ProblemHttpResult>>
+    CreateAsync(
+        CreateShortUrlRequest request,
+        CreateShortUrlHandler handler,
+        HttpRequest http,
+        CancellationToken ct)
+```
+
+The slice maps its own `/urls` group and declares:
+
+- `WithName("CreateShortUrl")`
+- `WithTags("URLs")`
+- `WithSummary("Cria uma URL curta com código gerado ou customizado.")`
+- `WithDescription(...)` listing `code_in_use` and `code_reserved`
+- `Produces<ShortUrlResponse>(201)`
+- `ProducesValidationProblem(400)`
+- `ProducesProblem(409)`
+- `ProducesProblem(500)`
+
+Both 409 cases share the status; the distinct `code` values are documented in the description. Legacy operations receive name, tag, summary and produces metadata in T7 to satisfy C-5.6. The `code` extension is documented even though native OpenAPI models the standard `ProblemDetails` schema without custom extensions.
+
+### 5.6 Registration
+
+`Endpoints/ApiEndpointRegistration.cs` is the single composition point (C-6.2):
+
+```csharp
+public static IEndpointRouteBuilder MapApiEndpoints(this IEndpointRouteBuilder app)
+{
+    app.MapShortUrlEndpoints();      // legacy: list, get, redirect
+    app.MapCreateShortUrlEndpoint(); // migrated slice
+    return app;
+}
+```
+
+`Program.cs` calls `app.MapApiEndpoints()`. T4 wires only `MapShortUrlEndpoints()`; T5 adds `MapCreateShortUrlEndpoint()` in the same commit that creates the slice, so the composition point never references a method that does not exist. Both the legacy module and the slice declare their own `/urls` group; duplicate route groups with the same prefix are valid and keep each module self-contained.
+
+### 5.7 OpenAPI environments
+
+`Program.cs` exposes the document only in the allowlist:
+
+```csharp
+string[] openApiEnvironments = ["Development", "Staging", "Integration"];
+if (openApiEnvironments.Contains(app.Environment.EnvironmentName, StringComparer.OrdinalIgnoreCase))
+{
+    app.MapOpenApi();
+}
+```
+
+Production uses none of those names, so the document is not mapped by default (AC-13). No Swagger UI or Scalar package is added (C-5.5).
+
+### 5.8 Test infrastructure
+
+- `SqliteApiFactory` derives from `WebApplicationFactory<Program>` and replaces the `AppDbContext` registration in `ConfigureWebHost`.
+- Each test class owns one factory and therefore one database: a shared-cache in-memory SQLite database named per factory.
+- A dedicated anchor connection is opened before the host builds and kept open until the factory is disposed, so the schema survives between requests (C-7.6).
+- The connection sets `PRAGMA busy_timeout` to reduce transient lock failures during the concurrency test.
+- `EnsureCreated` runs once against the anchor connection; no migrations are used.
+- The environment is set explicitly (`Development` for AC-12; a separate factory with `Production` for AC-13) instead of relying on the host default.
+- EF Core InMemory is not used (C-7.6).
+- `Program` exposes `public partial class Program { }` so the factory can reference it. The semicolon form is invalid for a class declaration.
+- The test project references `Microsoft.NET.Test.Sdk`, `xunit`, `xunit.runner.visualstudio`, `Microsoft.AspNetCore.Mvc.Testing`, `Microsoft.EntityFrameworkCore.Sqlite` and the API project.
+
+### 5.9 ProblemDetails defaults
+
+`Program.cs` configures `AddProblemDetails` once:
+
+```csharp
+builder.Services.AddProblemDetails(options =>
+{
+    options.CustomizeProblemDetails = context =>
+    {
+        var problem = context.ProblemDetails;
+        if (!problem.Extensions.ContainsKey("code"))
+        {
+            var code = problem.Status switch
+            {
+                400 => "validation_error",
+                404 => "not_found",
+                500 => "internal_error",
+                _ => null
+            };
+            if (code is not null)
+            {
+                problem.Extensions["code"] = code;
+            }
+        }
+    };
+});
+```
+
+`CustomizeProblemDetails` also runs for responses the application does not author: native validation, status-code pages and framework exceptions. Explicit codes (409) are never overwritten because the extension is already present. Framework titles that equal a known English default (`One or more validation errors occurred.`, `Bad Request`, `Not Found`, `An error occurred while processing your request.`) are replaced with the pt-BR equivalents; application-authored titles are left untouched. Binding `detail` text for malformed JSON remains framework-authored and is exempt by C-3.5.
+
+## 6. Test plan
+
+### 6.1 Unit tests — `CreateShortUrlHandlerTests`
+
+| Test | Expected |
+| --- | --- |
+| No code | Generated 7-character code persisted |
+| Valid custom code | Code persisted unchanged |
+| Reserved code in mixed casing | `CodeReserved` |
+| Existing code | `CodeInUse` |
+| `ftp:`, `javascript:`, `data:` and `file:` URLs | `InvalidUrl` |
+| Generator returns an existing code, then a free one | Retried; `Created` with the free code |
+| Generator always colliding (5 attempts) | `CodeGenerationFailed` |
+| Unique violation at save for a custom code | `CodeInUse` |
+| Unique violation at save for a generated code | Retried; eventually `Created` or `CodeGenerationFailed` |
+
+Structural validation (format, length, empty code, URL length) runs before the handler and is covered at the endpoint level, not in handler unit tests (C-4.5 does not move structural checks into the handler).
+
+### 6.2 Integration tests — `CreateShortUrlEndpointTests`
+
+| Test | Expected |
+| --- | --- |
+| AC-01, AC-11 | 201, generated code, legacy payload unchanged |
+| AC-02, AC-18 | 201, custom code with hyphen/underscore, exact payload and `Location: /urls/{code}` |
+| AC-03 | 409, `code_in_use`, no record |
+| AC-04 | 409, `code_reserved` in any casing, no record |
+| AC-05, AC-06 | 400, field `code`, no record |
+| AC-07, AC-17 | 400, field `url`, no record |
+| AC-08 | 302 and click increment |
+| AC-09 | List and detail include custom code |
+| AC-10 | Parallel custom-code requests: one 201, one 409 |
+| AC-14 | pt-BR messages and `code` extension on every problem response |
+| AC-15 | Generated collision retried; 201; never 409 |
+| AC-16 | `abc` and `ABC` both 201; reserved comparison remains case-insensitive |
+
+### 6.3 Integration tests — legacy, errors and OpenAPI
+
+- `LegacyShortUrlEndpointsTests`: regression for list, get and redirect, including the 404 for an unknown code carrying `code = not_found`.
+- `ProblemDetailsTests`: a malformed JSON body returns 400 with `code = validation_error`; a framework-generated 404 carries `code = not_found`; application 409 responses keep their explicit codes.
+- `OpenApiTests`: document available in Development/Staging/Integration, absent in Production; contains `POST /urls`, optional `code`, and 201/400/409 responses.
+
+## 7. `.http` organization
+
+- New `Features/Urls/CreateShortUrl/CreateShortUrl.http` with success, generated code, duplicate, reserved, invalid format, empty code, invalid length (2 and 33), invalid URL, oversized URL and redirect scenarios.
+- Root `EncurtaUrl.Api.http` keeps only list, get and redirect scenarios, with a comment pointing to the slice file.
+- Duplicate scenarios MUST NOT remain in both files (C-7.4).
+
+## 8. Risks and mitigations
+
+| Risk | Mitigation |
+| --- | --- |
+| Native validation message/title in English | Set `ErrorMessage` on every attribute and customize the validation problem title in `AddProblemDetails`; assert messages in tests |
+| SQLite in-memory cannot serve concurrent contexts well | Shared-cache database with an anchor connection; if the race test proves flaky, test the unique-violation mapping at handler level |
+| Case-insensitive routing vs case-sensitive uniqueness | Reserved comparison uses `OrdinalIgnoreCase`; uniqueness keeps the current index; both covered by tests |
+| Namespace moves break legacy references | Build and run the baseline suite after each of T2, T3 and T5 |
+| `code` extension absent from OpenAPI schema | Document the values in the operation description; standard schema and status codes remain generated |
+| Duplicate `/urls` groups alter behavior | Verify the route table and run regression tests after T4 |
+| Central customization overwrites an explicit code | Assign defaults only when `Extensions` does not already contain `code` |
+| Generated retry hides a real database failure | Retry only on SQLite unique violations (19/2067); other `DbUpdateException` exceptions propagate to the 500 path |
+| Tracking state after a failed save | Detach the failed entity and create a new instance per attempt; covered by a handler test with a colliding generator |
+| Existing local `encurtaurl.db` | No schema change; `EnsureCreated` is a no-op for an existing compatible schema |
+
+## 9. Definition of done
+
+- AC-01 to AC-18 pass through automated tests; AC-13 is verified by an environment-specific integration test.
+- `dotnet build src/EncurtaUrl/EncurtaUrl.sln` completes without new warnings.
+- `dotnet test` is green.
+- Manual `.http` scenarios pass.
+- `/openapi/v1.json` verified in Development.
+- The `ShortUrls` table keeps the same columns and unique index; no migration is added.
+- No package beyond C-7.5 is added.
+- Legacy behavior preserved (AC-11).
+- Constitution, spec and plan reference version 2.1.
+
+## 10. Resolved decisions
+
+Approved on 2026-11-28 and reflected in the spec (section 10) and constitution (section 11).
+
+| ID | Decision | Value | Applied in |
+| --- | --- | --- | --- |
+| OD-01 | Minimum code length | 3 | T6 |
+| OD-02 | Maximum code length | 32 | T6 |
+| OD-03 | Reserved code list | `urls`, `openapi` | T6 |
+| OD-04 | Empty code when present | 400 | T6 |
+| OD-05 | Uniqueness comparison | Case-sensitive | T6 |
+| D1 | Generated-code collision | Retry up to 5; 500, never 409 | T5/T6 |
+| D2 | Default problem codes | `validation_error`, `not_found`, `internal_error` | T6 |
+| D3 | Resource-level helper | `ShortUrlResponseMapper` allowed by C-2.11 | T3 |
+| D4 | Framework malformed JSON | Exempt from pt-BR messages, keeps `code` | T6 |
+| D5 | URL maximum length | 2048, rejected with 400 | T6 |
+
+## 11. Documentation scope
+
+- `src/EncurtaUrl/README.md`: architecture (VSA), folder map, how to run, test command, OpenAPI environments and the error-code vocabulary.
+- `.http` files as described in section 7.
+- The root `README.md` is the challenge brief and is not modified by this plan.
