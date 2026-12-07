@@ -1,4 +1,4 @@
-using EncurtaUrl.Api.Data;
+using EncurtaUrl.Api.Shared.Data;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.Sqlite;

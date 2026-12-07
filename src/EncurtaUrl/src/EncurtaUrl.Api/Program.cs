@@ -1,6 +1,6 @@
-using EncurtaUrl.Api.Data;
 using EncurtaUrl.Api.Endpoints;
 using EncurtaUrl.Api.Services;
+using EncurtaUrl.Api.Shared.Data;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);

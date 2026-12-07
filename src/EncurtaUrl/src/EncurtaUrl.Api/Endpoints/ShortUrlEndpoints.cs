@@ -1,7 +1,7 @@
 using EncurtaUrl.Api.Contracts;
-using EncurtaUrl.Api.Data;
-using EncurtaUrl.Api.Models;
+using EncurtaUrl.Api.Features.Urls;
 using EncurtaUrl.Api.Services;
+using EncurtaUrl.Api.Shared.Data;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 

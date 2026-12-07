@@ -1,4 +1,4 @@
-namespace EncurtaUrl.Api.Models;
+namespace EncurtaUrl.Api.Features.Urls;
 
 public class ShortUrl
 {

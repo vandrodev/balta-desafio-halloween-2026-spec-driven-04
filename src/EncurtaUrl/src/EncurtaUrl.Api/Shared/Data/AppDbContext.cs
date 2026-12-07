@@ -1,7 +1,7 @@
-using EncurtaUrl.Api.Models;
+using EncurtaUrl.Api.Features.Urls;
 using Microsoft.EntityFrameworkCore;
 
-namespace EncurtaUrl.Api.Data;
+namespace EncurtaUrl.Api.Shared.Data;
 
 public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
 {
