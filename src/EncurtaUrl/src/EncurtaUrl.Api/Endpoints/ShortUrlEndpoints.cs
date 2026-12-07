@@ -70,7 +70,7 @@ public static class ShortUrlEndpoints
         db.ShortUrls.Add(shortUrl);
         await db.SaveChangesAsync(ct);
 
-        var response = ToResponse(shortUrl, http);
+        var response = ShortUrlResponseMapper.Map(shortUrl, http);
         return TypedResults.Created($"/urls/{shortUrl.Code}", response);
     }
 
@@ -84,7 +84,7 @@ public static class ShortUrlEndpoints
             .OrderByDescending(x => x.CreatedAt)
             .ToListAsync(ct);
 
-        return TypedResults.Ok(items.Select(x => ToResponse(x, http)).ToList());
+        return TypedResults.Ok(items.Select(x => ShortUrlResponseMapper.Map(x, http)).ToList());
     }
 
     private static async Task<Results<Ok<ShortUrlResponse>, NotFound>> GetByCodeAsync(
@@ -99,7 +99,7 @@ public static class ShortUrlEndpoints
 
         return shortUrl is null
             ? TypedResults.NotFound()
-            : TypedResults.Ok(ToResponse(shortUrl, http));
+            : TypedResults.Ok(ShortUrlResponseMapper.Map(shortUrl, http));
     }
 
     private static async Task<Results<RedirectHttpResult, NotFound>> RedirectAsync(
@@ -121,12 +121,4 @@ public static class ShortUrlEndpoints
     private static bool IsValidUrl(string? url)
         => Uri.TryCreate(url, UriKind.Absolute, out var uri)
            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
-
-    private static ShortUrlResponse ToResponse(ShortUrl x, HttpRequest http)
-        => new(
-            x.Code,
-            $"{http.Scheme}://{http.Host}/{x.Code}",
-            x.OriginalUrl,
-            x.CreatedAt,
-            x.Clicks);
 }
