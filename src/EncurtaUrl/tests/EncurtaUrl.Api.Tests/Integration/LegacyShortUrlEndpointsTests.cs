@@ -51,4 +51,17 @@ public sealed class LegacyShortUrlEndpointsTests(SqliteApiFactory factory)
         var detail = await client.GetFromJsonAsync<JsonElement>($"/urls/{code}");
         Assert.Equal(1, detail.GetProperty("clicks").GetInt32());
     }
+
+    [Fact]
+    public async Task Unknown_code_returns_404_with_not_found_code()
+    {
+        var client = factory.CreateClient();
+
+        var response = await client.GetAsync("/codigo-inexistente");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("not_found", body.GetProperty("code").GetString());
+    }
 }
