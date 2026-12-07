@@ -30,7 +30,7 @@ if (app.Environment.IsDevelopment())
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 
-app.MapShortUrlEndpoints();
+app.MapApiEndpoints();
 
 app.Run();
 
