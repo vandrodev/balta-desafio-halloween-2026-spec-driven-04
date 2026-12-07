@@ -1,5 +1,5 @@
 using EncurtaUrl.Api.Endpoints;
-using EncurtaUrl.Api.Services;
+using EncurtaUrl.Api.Features.Urls.CreateShortUrl;
 using EncurtaUrl.Api.Shared.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -11,6 +11,7 @@ builder.Services.AddProblemDetails();
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlite(builder.Configuration.GetConnectionString("Default")));
 
+builder.Services.AddScoped<CreateShortUrlHandler>();
 builder.Services.AddSingleton<IShortCodeGenerator, ShortCodeGenerator>();
 
 var app = builder.Build();

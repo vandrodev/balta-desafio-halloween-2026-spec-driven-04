@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 
-namespace EncurtaUrl.Api.Services;
+namespace EncurtaUrl.Api.Features.Urls.CreateShortUrl;
 
 public interface IShortCodeGenerator
 {
